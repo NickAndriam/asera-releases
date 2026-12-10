@@ -1,0 +1,144 @@
+# Builds the Asera Android app from the private NickAndriam/asera repository and publishes the
+# signed APK as a release of this repository.
+#
+# Run it from the Actions tab ("Android release" → Run workflow) or:
+#   gh workflow run android.yml -R NickAndriam/asera-releases -f ref=main
+#
+# This repository is public: anyone can read these build logs (never print a secret), but only
+# people with write access can run the workflow, and secrets are masked in the logs.
+#
+# Secrets:   ASERA_DEPLOY_KEY            read-only deploy key of NickAndriam/asera (private SSH key)
+#            ANDROID_KEYSTORE_BASE64     release keystore (base64): every update must be signed with it
+#            ANDROID_KEYSTORE_PASSWORD   ANDROID_KEY_ALIAS   ANDROID_KEY_PASSWORD
+#            GOOGLE_SERVICES_JSON        Firebase config for push notifications (optional, base64)
+# Variables: EXPO_PUBLIC_SUPABASE_URL  EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY  EXPO_PUBLIC_IMAGES_API
+#            EXPO_PUBLIC_CALLS_API  EXPO_PUBLIC_WEB_URL
+
+name: Android release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit of NickAndriam/asera to build
+        required: true
+        default: main
+      notes:
+        description: Release notes (what changed)
+        required: false
+        default: ''
+      prerelease:
+        description: Mark as a test build (pre-release)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      EXPO_PUBLIC_SUPABASE_URL: ${{ vars.EXPO_PUBLIC_SUPABASE_URL }}
+      EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+      EXPO_PUBLIC_IMAGES_API: ${{ vars.EXPO_PUBLIC_IMAGES_API }}
+      EXPO_PUBLIC_CALLS_API: ${{ vars.EXPO_PUBLIC_CALLS_API }}
+      EXPO_PUBLIC_WEB_URL: ${{ vars.EXPO_PUBLIC_WEB_URL }}
+      # Phones only: 64-bit and the older 32-bit ARM phones still common in Madagascar (no emulators).
+      ARCHITECTURES: arm64-v8a,armeabi-v7a
+      # Secrets can't be tested in `if:`; this flag can.
+      HAS_FIREBASE: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
+    steps:
+      - name: Check out the app
+        uses: actions/checkout@v5
+        with:
+          repository: NickAndriam/asera
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.ASERA_DEPLOY_KEY }}
+          path: asera
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: asera/mobile/pnpm-lock.yaml
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Install
+        working-directory: asera/mobile
+        run: pnpm install --frozen-lockfile
+
+      - name: Version
+        id: version
+        working-directory: asera/mobile
+        # versionName from app.json; versionCode = this workflow's run number, so every build installs over the last.
+        run: |
+          node -e '
+            const fs = require("fs");
+            const app = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            app.expo.android.versionCode = Number(process.env.GITHUB_RUN_NUMBER);
+            if (process.env.HAS_FIREBASE === "true") app.expo.android.googleServicesFile = "./google-services.json";
+            fs.writeFileSync("app.json", JSON.stringify(app, null, 2));
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `name=${app.expo.version}\ncode=${process.env.GITHUB_RUN_NUMBER}\n`);
+          '
+
+      - name: Firebase config
+        if: env.HAS_FIREBASE == 'true'
+        working-directory: asera/mobile
+        run: echo "$GOOGLE_SERVICES_JSON" | base64 -d > google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+
+      - name: Generate the Android project
+        working-directory: asera/mobile
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build the signed APK
+        working-directory: asera/mobile/android
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          ./gradlew assembleRelease --no-daemon \
+            -PreactNativeArchitectures="$ARCHITECTURES" \
+            -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g" \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.jks" \
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+          rm -f "$RUNNER_TEMP/release.jks"
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.version.outputs.name }}
+          CODE: ${{ steps.version.outputs.code }}
+          REF: ${{ inputs.ref }}
+          NOTES: ${{ inputs.notes }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          apk="asera-$NAME-$CODE.apk"
+          cp asera/mobile/android/app/build/outputs/apk/release/app-release.apk "$apk"
+          sha=$(git -C asera rev-parse --short HEAD)
+          body="${NOTES:-Asera $NAME ($CODE).}"$'\n\n'"Built from \`$REF\` ($sha). Install: download \`$apk\` on the phone and open it."
+          flags=()
+          [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
+          gh release create "v$NAME-$CODE" "$apk" --repo "$GITHUB_REPOSITORY" --title "Asera $NAME ($CODE)" --notes "$body" "${flags[@]}"
