@@ -9,10 +9,11 @@
 #
 # Secrets:   ASERA_DEPLOY_KEY            read-only deploy key of NickAndriam/asera (private SSH key)
 #            ANDROID_KEYSTORE_BASE64     release keystore (base64): every update must be signed with it
-#            ANDROID_KEYSTORE_PASSWORD   ANDROID_KEY_ALIAS   ANDROID_KEY_PASSWORD
+#            ANDROID_KEYSTORE_PASSWORD   ANDROID_KEY_PASSWORD
 #            GOOGLE_SERVICES_JSON        Firebase config for push notifications (optional, base64)
 # Variables: EXPO_PUBLIC_SUPABASE_URL  EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY  EXPO_PUBLIC_IMAGES_API
 #            EXPO_PUBLIC_CALLS_API  EXPO_PUBLIC_WEB_URL
+#            ANDROID_KEY_ALIAS (a variable, not a secret: GitHub would mask the word everywhere in the logs)
 
 name: Android release
 
@@ -123,7 +124,7 @@ jobs:
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_ALIAS: ${{ vars.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
       - name: Publish the release
