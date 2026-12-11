@@ -50,8 +50,9 @@ jobs:
       EXPO_PUBLIC_IMAGES_API: ${{ vars.EXPO_PUBLIC_IMAGES_API }}
       EXPO_PUBLIC_CALLS_API: ${{ vars.EXPO_PUBLIC_CALLS_API }}
       EXPO_PUBLIC_WEB_URL: ${{ vars.EXPO_PUBLIC_WEB_URL }}
-      # Phones only: 64-bit and the older 32-bit ARM phones still common in Madagascar (no emulators).
-      ARCHITECTURES: arm64-v8a,armeabi-v7a
+      # Phones only: one APK per processor type, so nobody downloads code their phone can't run.
+      # 64-bit phones, and the older 32-bit ones (or 32-bit Android) still common in Madagascar.
+      ARCHITECTURES: arm64-v8a armeabi-v7a
       # Secrets can't be tested in `if:`; this flag can.
       HAS_FIREBASE: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
     steps:
@@ -109,17 +110,25 @@ jobs:
         working-directory: asera/mobile
         run: npx expo prebuild --platform android --no-install
 
-      - name: Build the signed APK
+      - name: Build the signed APKs
         working-directory: asera/mobile/android
+        # One build per architecture, same version code: a phone installs the one that matches it.
+        # File names don't change between releases, so .../releases/latest/download/<name> always
+        # points at the newest one (the website's "Télécharger" button and the in-app update use it).
         run: |
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          ./gradlew assembleRelease --no-daemon \
-            -PreactNativeArchitectures="$ARCHITECTURES" \
-            -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g" \
-            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.jks" \
-            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
-            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          for abi in $ARCHITECTURES; do
+            ./gradlew assembleRelease --no-daemon \
+              -PreactNativeArchitectures="$abi" \
+              -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g" \
+              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.jks" \
+              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/out/asera-$abi.apk"
+            ls -l "$GITHUB_WORKSPACE/out/asera-$abi.apk"
+          done
           rm -f "$RUNNER_TEMP/release.jks"
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -136,10 +145,8 @@ jobs:
           NOTES: ${{ inputs.notes }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          apk="asera-$NAME-$CODE.apk"
-          cp asera/mobile/android/app/build/outputs/apk/release/app-release.apk "$apk"
           sha=$(git -C asera rev-parse --short HEAD)
-          body="${NOTES:-Asera $NAME ($CODE).}"$'\n\n'"Built from \`$REF\` ($sha). Install: download \`$apk\` on the phone and open it."
+          body="${NOTES:-Asera $NAME ($CODE).}"$'\n\n'"Built from \`$REF\` ($sha). Install: download the APK on the phone and open it."$'\n\n'"- \`asera-arm64-v8a.apk\`: most phones"$'\n'"- \`asera-armeabi-v7a.apk\`: older phones, or if the first one says \"App not installed\""
           flags=()
           [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
-          gh release create "v$NAME-$CODE" "$apk" --repo "$GITHUB_REPOSITORY" --title "Asera $NAME ($CODE)" --notes "$body" "${flags[@]}"
+          gh release create "v$NAME-$CODE" out/*.apk --repo "$GITHUB_REPOSITORY" --title "Asera $NAME ($CODE)" --notes "$body" "${flags[@]}"
