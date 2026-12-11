@@ -88,28 +88,31 @@ jobs:
       - name: Version
         id: version
         working-directory: asera/mobile
-        # versionName from app.json (the release is tagged v<version>); versionCode = this workflow's run
-        # number, never shown, so every build installs over the last.
+        # The release is v<version>, from "version" in mobile/app.json. If that version is already
+        # released, the next free patch number is used (0.3.0 → 0.3.1 → 0.3.2…) and written into the
+        # build, so the app shows the same version as its release. Bump the minor or major version in
+        # app.json by hand. versionCode = this workflow's run number, never shown: every build
+        # installs over the last.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node -e '
+          base=$(node -p 'require("./app.json").expo.version')
+          IFS=. read -r major minor patch <<< "$base"
+          name="$major.$minor.$patch"
+          while gh release view "v$name" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; do
+            patch=$((patch + 1))
+            name="$major.$minor.$patch"
+          done
+          if [ "$name" != "$base" ]; then echo "::notice::v$base is already released: building v$name"; fi
+          NAME="$name" node -e '
             const fs = require("fs");
             const app = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            app.expo.version = process.env.NAME;
             app.expo.android.versionCode = Number(process.env.GITHUB_RUN_NUMBER);
             if (process.env.HAS_FIREBASE === "true") app.expo.android.googleServicesFile = "./google-services.json";
             fs.writeFileSync("app.json", JSON.stringify(app, null, 2));
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `name=${app.expo.version}\ncode=${process.env.GITHUB_RUN_NUMBER}\n`);
           '
-
-      - name: Check the version is new
-        # One release per version: bump "version" in mobile/app.json before building again.
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NAME: ${{ steps.version.outputs.name }}
-        run: |
-          if gh release view "v$NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::Release v$NAME already exists. Bump \"version\" in mobile/app.json first."
-            exit 1
-          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Firebase config
         if: env.HAS_FIREBASE == 'true'
