@@ -88,7 +88,8 @@ jobs:
       - name: Version
         id: version
         working-directory: asera/mobile
-        # versionName from app.json; versionCode = this workflow's run number, so every build installs over the last.
+        # versionName from app.json (the release is tagged v<version>); versionCode = this workflow's run
+        # number, never shown, so every build installs over the last.
         run: |
           node -e '
             const fs = require("fs");
@@ -98,6 +99,17 @@ jobs:
             fs.writeFileSync("app.json", JSON.stringify(app, null, 2));
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `name=${app.expo.version}\ncode=${process.env.GITHUB_RUN_NUMBER}\n`);
           '
+
+      - name: Check the version is new
+        # One release per version: bump "version" in mobile/app.json before building again.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.version.outputs.name }}
+        run: |
+          if gh release view "v$NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release v$NAME already exists. Bump \"version\" in mobile/app.json first."
+            exit 1
+          fi
 
       - name: Firebase config
         if: env.HAS_FIREBASE == 'true'
@@ -140,13 +152,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NAME: ${{ steps.version.outputs.name }}
-          CODE: ${{ steps.version.outputs.code }}
           REF: ${{ inputs.ref }}
           NOTES: ${{ inputs.notes }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           sha=$(git -C asera rev-parse --short HEAD)
-          body="${NOTES:-Asera $NAME ($CODE).}"$'\n\n'"Built from \`$REF\` ($sha). Install: download the APK on the phone and open it."$'\n\n'"- \`asera-arm64-v8a.apk\`: most phones"$'\n'"- \`asera-armeabi-v7a.apk\`: older phones, or if the first one says \"App not installed\""
+          body="${NOTES:-Asera $NAME.}"$'\n\n'"Built from \`$REF\` ($sha). Install: download the APK on the phone and open it."$'\n\n'"- \`asera-arm64-v8a.apk\`: most phones"$'\n'"- \`asera-armeabi-v7a.apk\`: older phones, or if the first one says \"App not installed\""
           flags=()
           [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
-          gh release create "v$NAME-$CODE" out/*.apk --repo "$GITHUB_REPOSITORY" --title "Asera $NAME ($CODE)" --notes "$body" "${flags[@]}"
+          gh release create "v$NAME" out/*.apk --repo "$GITHUB_REPOSITORY" --title "Asera $NAME" --notes "$body" "${flags[@]}"
